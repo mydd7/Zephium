@@ -127,7 +127,7 @@ function mediaContext(doc) {
   return { document: doc, navigator: {}, window: { setTimeout, clearTimeout } };
 }
 
-test('the first media report discovers roots once and only a waiting watch subscribes', async () => {
+test('the first report skips listeners and a follow-up reuses the same roots', async () => {
   const { doc } = fixture();
   const context = mediaContext(doc);
   const walk = doc.createTreeWalker;
@@ -157,6 +157,36 @@ test('the first media report discovers roots once and only a waiting watch subsc
   assert.equal(JSON.parse(await waiting).m.s, 0);
   assert.equal(listening.size, 0);
 });
+
+for (const type of ['pause', 'seeked']) {
+  test(`a follow-up watch catches ${type} while reading the report`, async () => {
+    const { doc, video } = fixture();
+    const context = mediaContext(doc);
+    const first = JSON.parse(await runInNewContext(watch, context));
+    const listening = new Map();
+    doc.addEventListener = (name, fn) => listening.set(name, fn);
+    doc.removeEventListener = name => listening.delete(name);
+    let flush;
+    context.window.setTimeout = fn => { flush = fn; return 1; };
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get() {
+        Object.defineProperty(video, 'currentTime', { value: 42 });
+        if (type === 'pause') video.paused = true;
+        listening.get(type)?.({ type });
+        return 42;
+      },
+    });
+
+    const waiting = runInNewContext(watchFrom(first.k), context);
+    assert.equal(typeof flush, 'function');
+    flush();
+    const report = JSON.parse(await waiting);
+    assert.equal(report.m.s, type === 'pause' ? 0 : 1);
+    assert.equal(report.m.p, 42);
+    assert.equal(listening.size, 0);
+  });
+}
 
 test('PiP measures only eligible videos and keeps the first largest player', async () => {
   const { doc, video, run } = fixture();

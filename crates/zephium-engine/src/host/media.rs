@@ -148,12 +148,11 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
       var earlier = win[STOP];
       if (typeof earlier === 'function') earlier();
       win[STOP] = stop;
-      // An immediate report needs no listeners. Reuse this discovery for
-      // subscriptions, then discover fresh roots on each gathered event.
-      var roots = documents();
-      answer(false, roots);
+      // Only the first report is guaranteed to return. On a follow-up,
+      // subscribe before reading media properties: a getter can fire an event.
+      if (last === null) { answer(true); return; }
+      docs = documents();
       if (settled) return;
-      docs = roots;
       for (var i = 0; i < docs.length; i++) {
         for (var j = 0; j < EVENTS.length; j++) docs[i].addEventListener(EVENTS[j], changed, true);
       }
@@ -162,6 +161,7 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
         observer = new MutationObserver(function() { changed(null); });
         observer.observe(title, {childList: true, characterData: true, subtree: true});
       }
+      answer(false, docs);
     } catch (_) {
       if (!settled) { cleanup(); resolve(null); }
     }
