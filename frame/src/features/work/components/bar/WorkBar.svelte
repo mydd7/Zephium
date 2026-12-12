@@ -2,6 +2,8 @@
   import { untrack, type Snippet } from "svelte";
   import Icon from "$shared/ui/Icon";
   import { keymap } from "$domain/keymap";
+  import { WORK_TEXT_BYTES, workTextTooLong } from "$domain/work";
+  import WorkTextLimit from "../WorkTextLimit.svelte";
   import { uiCommands } from "$domain/ui-commands";
   import { acceleratorKeys } from "$shared/lib/accelerator";
   import { IS_MAC } from "$shared/platform";
@@ -86,6 +88,7 @@
   let voice = $state<{ toggle(): void }>();
   /** There are words to send: the mic gives way to Send. */
   const writing = $derived(!!value.trim());
+  const tooLong = $derived(workTextTooLong(value));
   const engaged = $derived(focused || menu || writing || holding || dictating);
   /**
    * WebKit does not focus a button it clicks: a press inside the bar blurs
@@ -124,7 +127,7 @@
     if (!engaged && value && !value.trim()) value = "";
   });
   function submit() {
-    if (writing && !disabled && !dictating) onsubmit();
+    if (writing && !tooLong && !disabled && !dictating) onsubmit();
   }
 
   function dictate() {
@@ -237,7 +240,9 @@
           bind:value
           rows="1"
           {placeholder}
-          maxlength="8192"
+          maxlength={WORK_TEXT_BYTES}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={tooLong ? `${id}-limit` : undefined}
           {disabled}
           onkeydown={keydown}></textarea>
         <div class="trail">
@@ -260,7 +265,7 @@
               type="submit"
               class="send"
               aria-label={m.work_env_send()}
-              disabled={disabled || busy}
+              disabled={disabled || busy || tooLong}
               inert={!writing}
             >
               <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2.2} />
@@ -268,6 +273,7 @@
           </div>
         </div>
       </div>
+      {#if tooLong}<WorkTextLimit id={`${id}-limit`} />{/if}
     </form>
     <svg class="edge" aria-hidden="true">
       <defs>

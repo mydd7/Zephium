@@ -3,7 +3,8 @@
   import type { WorkSession } from "$domain/work";
   import { commands } from "$shared/ipc/bindings";
   import type { WorkHumanReasonV1, WorkModelFaultV1 } from "$shared/ipc/bindings";
-  import { currentActivity } from "$domain/work";
+  import { currentActivity, WORK_TEXT_BYTES, workTextTooLong } from "$domain/work";
+  import WorkTextLimit from "./WorkTextLimit.svelte";
   import { agentLine, endingFault, endingNote, isLive } from "../lib/agent-steps";
   import { dailyResetTime } from "../lib/daily-reset";
   import { cardCountdown } from "../lib/work-human";
@@ -456,6 +457,7 @@
   /** The clipped words opened where they stand: the line itself grows to hold them. */
   let whole = $state(false);
   let answer = $state("");
+  const answerTooLong = $derived(workTextTooLong(answer));
   let host = $state<HTMLElement>();
   /** The headline is one line; when it is clipped its words open the whole of it. */
   let words = $state<HTMLElement>();
@@ -506,7 +508,7 @@
   });
   async function submitAnswer() {
     const text = answer.trim();
-    if (!text || !execution || !question || blocked) return;
+    if (!text || answerTooLong || !execution || !question || blocked) return;
     const sent = stoppedQuestion
       ? await session.continueWith(text)
       : await session.answerStep(execution.id, question.id, text);
@@ -519,7 +521,7 @@
     if (!prepareDraft) return;
     const submitted = await prepareDraft();
     const text = submitted?.text.trim();
-    if (!submitted || !text) return;
+    if (!submitted || !text || workTextTooLong(text)) return;
     if (!(await session.steer(text))) return;
     await submitted.clear();
   }
@@ -626,7 +628,9 @@
               <div class="answer">
                 <input
                   id={`${id}-answer`}
-                  maxlength="8192"
+                  maxlength={WORK_TEXT_BYTES}
+                  aria-invalid={answerTooLong || undefined}
+                  aria-describedby={answerTooLong ? `${id}-limit` : undefined}
                   placeholder={m.work_line_answer_placeholder()}
                   bind:value={answer}
                   disabled={blocked}
@@ -635,11 +639,12 @@
                   type="submit"
                   class="send"
                   aria-label={m.work_line_send_answer()}
-                  disabled={blocked || !answer.trim()}
+                  disabled={blocked || !answer.trim() || answerTooLong}
                 >
                   <Icon icon={ArrowUp02Icon} size={15} strokeWidth={2} />
                 </button>
               </div>
+              {#if answerTooLong}<WorkTextLimit id={`${id}-limit`} />{/if}
             </form>
           {/if}
         </div>
@@ -720,6 +725,7 @@
               type="button"
               class="action"
               title={m.work_line_steer_hint()}
+              disabled={workTextTooLong(draft)}
               onclick={() => void steer()}>{m.work_line_steer()}</button
             >
           {:else if waiting || askedOnCanvas}

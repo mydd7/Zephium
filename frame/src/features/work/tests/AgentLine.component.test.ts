@@ -263,6 +263,71 @@ test("a run stopped on its question keeps asking it, and the answer continues th
   session.dispose();
 });
 
+test("steering checks the saved words again before clearing the draft", async () => {
+  const session = new WorkSession("profile");
+  session.selected = "objective";
+  session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
+  const clear = vi.fn(async () => true);
+  const steer = vi.spyOn(session, "steer").mockResolvedValue(true);
+  const long = "漢".repeat(2731);
+  const screen = await render(AgentLine, {
+    session,
+    draft: "Short draft",
+    prepareDraft: async () => ({ text: long, clear }),
+  });
+  const action = screen.getByRole("button", { name: "Steer", exact: true });
+  await action.click();
+  expect(steer).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  await screen.rerender({ draft: long });
+  await expect.element(action).toBeDisabled();
+  await screen.unmount();
+  session.dispose();
+});
+
+test.each(["running", "cancelled"] as const)(
+  "work that is %s keeps an oversized answer until the user shortens it",
+  async (status) => {
+    const session = new WorkSession("profile");
+    session.selected = "objective";
+    const run = agentRun(status);
+    run.steps = [
+      {
+        id: "ask-1",
+        turn: 1,
+        kind: { kind: "ask", prompt: "Which dates?", options: [] },
+        status,
+      },
+    ];
+    session.projection = { ...structuredClone(projection), executions: [run] };
+    const answer = vi.spyOn(session, "answerStep").mockResolvedValue(true);
+    const resume = vi.spyOn(session, "continueWith").mockResolvedValue(true);
+    const screen = await render(AgentLine, { session });
+    if (status === "cancelled")
+      await screen.getByRole("button", { name: "Answer", exact: true }).click();
+    const input = screen.getByRole("textbox");
+    const submit = screen.getByRole("button", { name: "Send answer", exact: true });
+    const text = "漢".repeat(2731);
+    await input.fill(text);
+    const form = (input.element() as HTMLInputElement).form!;
+    form.requestSubmit();
+    await expect.element(submit).toBeDisabled();
+    await expect.element(input).toHaveValue(text);
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    expect(answer).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+
+    await input.fill("April");
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await submit.click();
+    if (status === "running")
+      expect(answer).toHaveBeenCalledExactlyOnceWith("execution", "ask-1", "April");
+    else expect(resume).toHaveBeenCalledExactlyOnceWith("April");
+    await screen.unmount();
+    session.dispose();
+  },
+);
+
 test("an accepted steer reaches the running execution without queueing", async () => {
   const session = new WorkSession("profile");
   session.selected = "objective";
