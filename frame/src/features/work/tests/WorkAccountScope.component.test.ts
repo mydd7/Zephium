@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { WorkEnvironmentSession } from "$domain/work-environment";
-import type { WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
+import type { WorkCallV1, WorkEnvironmentSnapshot } from "$shared/ipc/bindings";
 import { tabFixture } from "$shared/testing/fixtures";
 import WorkEnvironmentWorkspace from "../components/WorkEnvironmentWorkspace.svelte";
 const native = vi.hoisted(() => ({ call: vi.fn() }));
@@ -37,12 +37,33 @@ async function mountCanvas() {
       placements: [{ element: tabElement, x: 80, y: 80, width: 320, height: 200 }],
     },
   };
-  native.call.mockResolvedValue({
-    version: 1,
-    profile,
-    reply: { kind: "environment", reply: { kind: "snapshot", snapshot } },
-  });
   const environment = new WorkEnvironmentSession(profile, snapshot.space);
+  native.call.mockImplementation(async (_profile: string, call: WorkCallV1) => {
+    const current = environment.snapshot ?? snapshot;
+    if (call.kind === "environment" && call.request.kind === "checkpoint") {
+      const { expected, view } = call.request;
+      const revision = String(BigInt(expected) + 1n);
+      return {
+        version: 1,
+        profile,
+        reply: {
+          kind: "environment",
+          reply: {
+            kind: "checkpointed",
+            expected,
+            applied_view_revision: revision,
+            replayed: false,
+            snapshot: { ...current, view: { ...view, revision } },
+          },
+        },
+      };
+    }
+    return {
+      version: 1,
+      profile,
+      reply: { kind: "environment", reply: { kind: "snapshot", snapshot: current } },
+    };
+  });
   environment.snapshot = snapshot;
   environment.selected = snapshot.id;
   const objective = workSession(profile)!;
@@ -64,7 +85,33 @@ async function mountCanvas() {
   }));
   const run = vi.spyOn(objective, "run").mockResolvedValue(true);
   for (const spy of [create, operation, run]) spy.mockClear();
-  vi.spyOn(environment, "edit").mockResolvedValue(true);
+  vi.spyOn(environment, "edit").mockImplementation(async (edit) => {
+    const current = environment.snapshot!;
+    if (edit.kind === "add" && edit.reference.kind === "objective") {
+      environment.snapshot = {
+        ...current,
+        elements: [
+          ...current.elements,
+          { id: "request-card", area: null, reference: edit.reference },
+        ],
+      };
+    } else if (edit.kind === "relate") {
+      environment.snapshot = {
+        ...current,
+        relations: [
+          ...(current.relations ?? []),
+          {
+            id: "relation",
+            from: edit.from,
+            to: edit.to,
+            kind: edit.relation,
+            origin: { kind: "user" },
+          },
+        ],
+      };
+    }
+    return true;
+  });
   const screen = await render(WorkEnvironmentWorkspace, {
     session: environment,
     tabs: [
@@ -78,7 +125,9 @@ async function mountCanvas() {
   const root = screen.container.querySelector(".environment") as HTMLElement;
   root.style.height = "720px";
   root.style.width = "1100px";
-  const composer = screen.getByRole("textbox", { name: "What do you want to do?", exact: true });
+  const composer = screen.getByRole("textbox", {
+    name: /What do you want to do\?|Message the agent/,
+  });
   return { screen, environment, objective, snapshot, create, operation, run, composer };
 }
 
@@ -107,6 +156,9 @@ test.each(["draft", "canvas"] as const)(
       expect(run).not.toHaveBeenCalled();
       const text = change === "draft" ? "A new draft" : "First request";
       await expect.element(composer).toHaveValue(text);
+      const changed = screen.getByText("Draft changed. Send again when ready.");
+      if (change === "draft") await expect.element(changed).toBeVisible();
+      else expect(changed.query()).toBeNull();
 
       await send.click();
       await expect.poll(() => run.mock.calls.length).toBe(1);
@@ -144,6 +196,92 @@ test.each(["attach", "open"] as const)(
     environment.dispose();
   },
 );
+
+test("a removed request card and its links are restored before resuming", async () => {
+  const { screen, composer, environment, snapshot, objective, create, run } = await mountCanvas();
+  vi.mocked(objective.open).mockResolvedValueOnce(false);
+  await composer.fill("Compare the selected tabs");
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  const resume = screen.getByRole("button", { name: "Continue sending" });
+  await expect.element(resume).toBeEnabled();
+  const context = { environment: snapshot.id, items: [{ element: tabElement, revision: "url" }] };
+  environment.objectiveSubmission = { ...environment.objectiveSubmission!, context };
+  environment.snapshot = snapshot;
+  await resume.click();
+  await expect.poll(() => run.mock.calls.length).toBe(1);
+  expect(create).toHaveBeenCalledOnce();
+  expect(vi.mocked(environment.edit).mock.calls.map(([edit]) => edit.kind)).toEqual([
+    "add",
+    "add",
+    "relate",
+  ]);
+  expect(environment.snapshot?.relations).toContainEqual(
+    expect.objectContaining({ from: "request-card", to: tabElement, kind: "uses" }),
+  );
+  expect(run.mock.calls[0]![0]).toEqual(context);
+  await screen.unmount();
+  environment.dispose();
+});
+
+test("resuming with missing context requires a separate choice before running", async () => {
+  const { screen, composer, environment, snapshot, objective, create, run } = await mountCanvas();
+  vi.mocked(objective.open).mockResolvedValueOnce(false);
+  await composer.fill("Check the attached files");
+  await screen.getByRole("button", { name: "Send", exact: true }).click();
+  const resume = screen.getByRole("button", { name: "Continue sending" });
+  await expect.element(resume).toBeEnabled();
+  const kept = { element: tabElement, revision: "url" };
+  environment.objectiveSubmission = {
+    ...environment.objectiveSubmission!,
+    context: {
+      environment: snapshot.id,
+      items: [kept, { element: "removed", revision: "7" }],
+      tabs: true,
+    },
+  };
+  const remove = screen.getByRole("button", { name: "Remove missing items" });
+  await expect.element(remove).toBeVisible();
+  expect(resume.query()).toBeNull();
+  await remove.click();
+  await expect.element(resume).toBeEnabled();
+  expect(environment.edit).toHaveBeenCalledOnce();
+  expect(run).not.toHaveBeenCalled();
+  await resume.click();
+  await expect.poll(() => run.mock.calls.length).toBe(1);
+  expect(create).toHaveBeenCalledOnce();
+  expect(vi.mocked(environment.edit).mock.calls.map(([edit]) => edit.kind)).toEqual([
+    "add",
+    "relate",
+  ]);
+  expect(run.mock.calls[0]![0]).toEqual({ environment: snapshot.id, items: [kept], tabs: true });
+  await screen.unmount();
+  environment.dispose();
+});
+
+test("an edit while the draft is being saved leaves the next Send to the user", async () => {
+  const { screen, composer, environment, create, run } = await mountCanvas();
+  let finish!: () => void;
+  const wait = new Promise<null>((resolve) => (finish = () => resolve(null)));
+  const prepare = vi.spyOn(environment, "prepareComposer").mockReturnValueOnce(wait);
+  await composer.fill("First request");
+  const send = screen.getByRole("button", { name: "Send", exact: true });
+  await send.click();
+  await expect.poll(() => prepare.mock.calls.length).toBe(1);
+  await composer.fill("Updated request");
+  await userEvent.keyboard("{Enter}");
+  finish();
+  const changed = screen.getByText("Draft changed. Send again when ready.");
+  await expect.element(changed).toBeVisible();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(create).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  await send.click();
+  await expect.poll(() => run.mock.calls.length).toBe(1);
+  expect(create.mock.calls.map(([request]) => request)).toEqual(["Updated request"]);
+  expect(changed.query()).toBeNull();
+  await screen.unmount();
+  environment.dispose();
+});
 
 test("a create confirmed after switching canvas stays with the original request", async () => {
   const { screen, composer, environment, snapshot, create, run } = await mountCanvas();

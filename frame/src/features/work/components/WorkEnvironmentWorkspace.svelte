@@ -65,6 +65,7 @@
   import ContextManifest from "./composer/ContextManifest.svelte";
   import OpenTabsChip from "./composer/OpenTabsChip.svelte";
   import { contextSelection, referencesCanvasBlock } from "../lib/context-selection";
+  import { connectRequest, remainingContext, requestReady } from "../lib/workspace/request";
   import WorkTabPicker from "./WorkTabPicker.svelte";
   import WorkMediaPicker from "./WorkMediaPicker.svelte";
   import MediaLift from "./MediaLift.svelte";
@@ -2200,48 +2201,66 @@
   );
   /** One field, one meaning: the first message starts the work, the rest continue it. */
   let blockSaveFailed = $state(false);
+  let preparing = $state(false);
+  let changedDraft = $state.raw<(() => boolean) | null>(null);
   async function send() {
     const owner = session;
     const draft = owner.composer;
     const text = draft.trim();
-    if (!text || busy || owner.objectiveSubmission) return;
+    if (!text || busy || preparing || owner.objectiveSubmission) return;
     const here = owner.captureWork();
     const current = runningObjective ? objectiveSession : null;
     const objective = current?.selected;
     const steering = activeExecution;
     const includeTabs = openTabs;
-    const canSend = () =>
-      owner === session &&
-      here() &&
-      aiEnabled &&
-      !busy &&
-      !owner.objectiveSubmission &&
-      includeTabs === openTabs &&
-      draft === owner.composer &&
-      current === (runningObjective ? objectiveSession : null) &&
-      current?.selected === objective &&
-      (!current || activeExecution === steering);
-
-    const saved = await owned.flushAll();
-    if (!canSend()) return;
-    blockSaveFailed = !saved;
-    if (!saved) return;
-    const submitted = await owner.prepareComposer();
-    if (!submitted || submitted.text !== draft || !canSend()) return;
-    if (current) {
-      const context = contextSel;
-      openTabs = false;
-      // Only native admission permits clearing these durable words.
-      if (activeExecution) {
-        if (!(await current.steer(text))) return;
-      } else if (!(await current.continueWith(text, context))) return;
-      await owner.clearComposer(submitted);
-      return;
+    const canSend = () => {
+      if (owner !== session || !here() || !aiEnabled || busy || owner.objectiveSubmission)
+        return false;
+      if (draft !== owner.composer) {
+        const updated = owner.composer;
+        changedDraft = () => owner === session && here() && owner.composer === updated;
+        return false;
+      }
+      return (
+        includeTabs === openTabs &&
+        current === (runningObjective ? objectiveSession : null) &&
+        current?.selected === objective &&
+        (!current || activeExecution === steering)
+      );
+    };
+    changedDraft = null;
+    preparing = true;
+    try {
+      const saved = await owned.flushAll();
+      if (!canSend()) return;
+      blockSaveFailed = !saved;
+      if (!saved) return;
+      const submitted = await owner.prepareComposer();
+      if (!canSend() || !submitted || submitted.text !== draft) return;
+      if (current) {
+        const context = contextSel;
+        openTabs = false;
+        // Only native admission permits clearing these durable words.
+        if (activeExecution) {
+          if (!(await current.steer(text))) return;
+        } else if (!(await current.continueWith(text, context))) return;
+        await owner.clearComposer(submitted);
+        return;
+      }
+      await createObjective(submitted);
+    } finally {
+      preparing = false;
     }
-    await createObjective(submitted);
   }
   /** The workflow a start tile put in the ask bar, loaded first by the run it sends. */
   let startSkill = $state<string | null>(null);
+  const barContext = $derived(
+    session.objectiveSubmission
+      ? remainingContext(snapshot, session.objectiveSubmission.context)
+      : contextSel,
+  );
+  const showOpenTabs = $derived(session.objectiveSubmission ? !!barContext?.tabs : openTabs);
+
   function resumeRequest() {
     const held = session.objectiveSubmission;
     if (!held || busy || session.pending || !aiEnabled) return;
@@ -2249,7 +2268,14 @@
       void session.open(held.environment);
       return;
     }
+    if (held.context !== barContext) return;
     void createObjective(held.composer);
+  }
+  function removeMissingItems() {
+    const held = session.objectiveSubmission;
+    if (!held || busy || session.pending || !aiEnabled || held.environment !== snapshot?.id) return;
+    // Leave the revised selection on screen until the user chooses Continue.
+    session.objectiveSubmission = { ...held, context: barContext };
   }
   async function createObjective(composer: ComposerSubmission) {
     const owner = session;
@@ -2264,7 +2290,6 @@
       objective: composer.text.trim(),
       composer,
       command: commandId(),
-      attached: false,
       context: contextSel,
     };
     if (environment !== submission.environment) return;
@@ -2292,54 +2317,15 @@
       }
       const objectiveId = owner.objectiveToAttach;
       if (!objectiveId) return;
-      if (!submission.attached) {
-        const attached = owner.snapshot?.elements.some(
-          (element) =>
-            element.reference.kind === "objective" && element.reference.objective === objectiveId,
-        );
-        // A quiet save of the arrangement may be in flight: it lands first.
-        if (!attached && (!(await owner.flushView()) || !active())) return;
-        if (
-          !attached &&
-          !(await owner.edit({
-            kind: "add",
-            reference: { kind: "objective", objective: objectiveId },
-            area: null,
-          }))
-        )
-          return;
-        if (!active()) return;
-        submission.attached = true;
-      }
-      if (submission.context && !submission.related) {
-        const goal = owner.snapshot?.elements.find(
-          (element) =>
-            element.reference.kind === "objective" && element.reference.objective === objectiveId,
-        );
-        for (const item of submission.context.items) {
-          if (!goal || item.element === goal.id) continue;
-          const known = (owner.snapshot?.relations ?? []).some(
-            (relation) => relation.from === goal.id && relation.to === item.element,
-          );
-          if (known) continue;
-          if (
-            !(await owner.edit({
-              kind: "relate",
-              from: goal.id,
-              to: item.element,
-              relation: "uses",
-            }))
-          )
-            return;
-          if (!active()) return;
-        }
-        submission.related = true;
-      }
-      if (!(await current.open(objectiveId)) || !active()) return;
+      const connected = () =>
+        active() && requestReady(owner.snapshot, objectiveId, submission.context);
+      if (!(await connectRequest(owner, objectiveId, submission.context, active)) || !connected())
+        return;
+      if (!(await current.open(objectiveId)) || !connected()) return;
       const basis = current.projection?.work;
       if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
       await owner.clearComposer(submission.composer);
-      if (!active() || current.selected !== objectiveId) return;
+      if (!connected() || current.selected !== objectiveId) return;
       owner.objectiveToAttach = null;
       owner.objectiveSubmission = null;
       openTabs = false;
@@ -2648,23 +2634,31 @@
 {/snippet}
 {#snippet heldRequest()}
   {#if session.objectiveSubmission}
+    {@const here = session.objectiveSubmission.environment === snapshot?.id}
     <div class="held-request" role="status">
-      <span>{m.work_request_paused()}</span>
-      <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
-        {session.objectiveSubmission.environment === snapshot?.id
-          ? m.work_continue_sending()
-          : m.work_return_to_request()}
-      </Button>
+      {#if here && session.objectiveSubmission.context !== barContext}
+        <span>{m.work_request_items_missing()}</span>
+        <Button size="compact" disabled={busy || !!session.pending} onclick={removeMissingItems}>
+          {m.work_request_remove_missing()}
+        </Button>
+      {:else}
+        <span>{m.work_request_paused()}</span>
+        <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
+          {here ? m.work_continue_sending() : m.work_return_to_request()}
+        </Button>
+      {/if}
     </div>
+  {:else if changedDraft?.()}
+    <div class="held-request" role="status">{m.work_request_changed()}</div>
   {/if}
 {/snippet}
 {#snippet composerContext()}
-  {#if openTabs}<OpenTabsChip
+  {#if showOpenTabs}<OpenTabsChip
       disabled={objectivePending || !!session.objectiveSubmission}
       onremove={() => (openTabs = false)}
     />{/if}
-  {#if contextSel?.items.length}
-    <ContextManifest profile={session.profile} selection={contextSel} purpose="agent" />
+  {#if barContext?.items.length}
+    <ContextManifest profile={session.profile} selection={barContext} purpose="agent" />
   {/if}
 {/snippet}
 <svelte:window onbeforeunload={abandonTakeover} onkeydown={toolKeys} />
@@ -3142,19 +3136,21 @@
         bind:ref={composerElement}
         bind:surface={composerSurface}
         bind:value={session.composer}
-        above={session.objectiveSubmission && !objectivePending ? heldRequest : undefined}
+        above={!objectivePending && (session.objectiveSubmission || changedDraft?.())
+          ? heldRequest
+          : undefined}
         placeholder={lineRunning
           ? m.work_composer_steer()
           : runningObjective
             ? m.work_composer_continue()
             : m.work_composer_start()}
         disabled={objectivePending || !!session.objectiveSubmission}
-        {busy}
+        busy={busy || preparing}
         holding={panel === "attach"}
         {model}
         tools={barTools}
         attach={barAttach}
-        context={openTabs || contextSel ? composerContext : undefined}
+        context={showOpenTabs || barContext ? composerContext : undefined}
         onsubmit={() => void send()}
       >
         {#snippet trailing()}{#await loadModels() then picker}<picker.default

@@ -41,9 +41,6 @@ export class WorkEnvironmentSession {
     skill: string | null;
     objective: string;
     command: string;
-    attached: boolean;
-    /** Selected context is connected to the goal card once; retries skip it. */
-    related?: boolean;
     context: WorkContextSelectionV1 | null;
     composer: ComposerSubmission;
   } | null>(null);

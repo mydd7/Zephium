@@ -1,0 +1,84 @@
+import { expect, test, vi } from "vitest";
+import type {
+  WorkContextSelectionV1,
+  WorkEnvironmentSnapshot,
+  WorkRelation,
+} from "$shared/ipc/bindings";
+import { connectRequest, remainingContext, requestReady } from "../lib/workspace/request";
+import { snapshot } from "./environment-fixtures";
+
+const context = {
+  environment: snapshot.id,
+  items: [{ element: "result-card", revision: "artifact" }],
+};
+const link: WorkRelation = {
+  id: "link",
+  from: "objective-card",
+  to: "result-card",
+  kind: "uses",
+  origin: { kind: "user" },
+};
+
+function canvas(current: WorkEnvironmentSnapshot) {
+  return {
+    snapshot: current,
+    flushView: vi.fn(async () => true),
+    edit: vi.fn(async () => true),
+  };
+}
+
+test("only the original selection can survive a removed element", () => {
+  const missing: WorkContextSelectionV1 = {
+    environment: snapshot.id,
+    items: [{ element: "removed", revision: "7" }],
+  };
+  expect(remainingContext(snapshot, missing)).toBeNull();
+  expect(remainingContext(snapshot, { ...missing, tabs: true })).toEqual({
+    environment: snapshot.id,
+    items: [],
+    tabs: true,
+  });
+  expect(remainingContext({ ...snapshot, id: "other" }, context)).toBeNull();
+  expect(remainingContext(snapshot, context)).toBe(context);
+});
+
+test("a missing selection stops attachment before any edit", async () => {
+  const session = canvas({ ...snapshot, elements: [] });
+  expect(await connectRequest(session, "objective", context, () => true)).toBe(false);
+  expect(session.edit).not.toHaveBeenCalled();
+  expect(session.flushView).not.toHaveBeenCalled();
+});
+
+test("a card added while the view saves does not need another add", async () => {
+  const session = canvas({ ...snapshot, elements: [] });
+  session.flushView.mockImplementation(async () => {
+    session.snapshot = snapshot;
+    return true;
+  });
+  expect(await connectRequest(session, "objective", null, () => true)).toBe(true);
+  expect(session.edit).not.toHaveBeenCalled();
+});
+
+test("an unconfirmed view or a changed canvas stops the request", async () => {
+  const session = canvas({ ...snapshot, elements: [] });
+  session.flushView.mockResolvedValueOnce(false);
+  expect(await connectRequest(session, "objective", null, () => true)).toBe(false);
+  const active = vi.fn(() => false).mockReturnValueOnce(true);
+  expect(await connectRequest(session, "objective", null, active)).toBe(false);
+  expect(session.edit).not.toHaveBeenCalled();
+});
+
+test("only a confirmed uses relation connects a retained selection", async () => {
+  const session = canvas({ ...snapshot, relations: [{ ...link, kind: "supports" }] });
+  expect(await connectRequest(session, "objective", context, () => true)).toBe(false);
+  expect(session.edit).toHaveBeenCalledExactlyOnceWith({
+    kind: "relate",
+    relation: "uses",
+    from: link.from,
+    to: link.to,
+  });
+  session.snapshot = { ...snapshot, relations: [link] };
+  expect(await connectRequest(session, "objective", context, () => true)).toBe(true);
+  expect(session.edit).toHaveBeenCalledOnce();
+  expect(requestReady(snapshot, "objective", context)).toBe(false);
+});

@@ -275,6 +275,8 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
           busy: false,
           aiEnabled: true,
           blockSaveFailed: false,
+          preparing: false,
+          changedDraft: null,
           owned: { flushAll: async () => true },
           objectiveSession: objective,
           runningObjective: true,
