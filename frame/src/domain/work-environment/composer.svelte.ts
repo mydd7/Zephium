@@ -117,9 +117,12 @@ export class WorkComposer {
     return true;
   }
   async prepare(): Promise<ComposerSubmission | null> {
+    // A flush also saves later edits. They belong to the next Send.
+    const { text, generation } = this;
     if (!(await this.flush()) || this.revision === null || this.retired) return null;
-    if (this.saved !== this.generation || this.text !== this.durableText) return null;
-    return { text: this.text, revision: this.revision, generation: this.generation };
+    if (generation !== this.generation || generation !== this.saved || text !== this.durableText)
+      return null;
+    return { text, revision: this.revision, generation };
   }
   clear(submitted: ComposerSubmission): Promise<boolean> {
     if (this.retired) return Promise.resolve(false);

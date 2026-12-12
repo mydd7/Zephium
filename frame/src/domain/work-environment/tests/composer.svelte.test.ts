@@ -168,6 +168,30 @@ test("a conflict offers explicit load or replacement without permanently blockin
   expect(await first.flush()).toBe(true);
 });
 
+test("preparing a message does not submit changes made during its save", async () => {
+  const native = store();
+  const composer = new WorkComposer(profile, space, native.call);
+  await composer.flush();
+  const started = deferred<void>();
+  const finish = deferred<void>();
+  const save = native.call.getMockImplementation()!;
+  native.call.mockImplementationOnce(async (request) => {
+    started.resolve();
+    await finish.promise;
+    return save(request);
+  });
+
+  composer.set("First request");
+  const sending = composer.prepare();
+  await started.promise;
+  composer.set("Still writing the next request");
+  finish.resolve();
+  expect(await sending).toBeNull();
+  expect(native.read().text).toBe("Still writing the next request");
+  expect((await composer.prepare())?.text).toBe("Still writing the next request");
+  composer.forget();
+});
+
 test("prepare refuses a keystroke queued after the save receipt but before its continuation", async () => {
   const native = store();
   const composer = new WorkComposer(profile, space, native.call);
@@ -244,10 +268,12 @@ for (const file of ["AgentLine", "WorkEnvironmentWorkspace"]) {
             get composer() {
               return composer.text;
             },
+            captureWork: () => () => true,
             prepareComposer: () => composer.prepare(),
             clearComposer: clear,
           },
           busy: false,
+          aiEnabled: true,
           blockSaveFailed: false,
           owned: { flushAll: async () => true },
           objectiveSession: objective,

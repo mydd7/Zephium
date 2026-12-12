@@ -99,6 +99,7 @@ export class WorkSession {
   private stop: (() => void) | null = null;
   private refresh: ReturnType<typeof setTimeout> | undefined;
   private writing: Promise<boolean> | null = null;
+  private creation: Extract<WorkReplyV1, { kind: "authoring_applied" }>["receipt"] | null = null;
   private lifetime = new AbortController();
   private readonly removeCloseTask: () => void;
 
@@ -331,11 +332,24 @@ export class WorkSession {
     if (okay) this.failure = null;
     return okay;
   }
-  create(objective: string, command = commandId()) {
-    return this.mutate({
-      kind: "author",
-      command: { version: 1, command, intent: { kind: "create", objective } },
-    });
+  async create(objective: string, command = commandId()): Promise<string | null> {
+    const pending = this.pending;
+    if (
+      pending &&
+      (pending.kind !== "author" ||
+        pending.command.intent.kind !== "create" ||
+        pending.command.command !== command ||
+        pending.command.intent.objective !== objective)
+    )
+      return null;
+    const created = pending
+      ? await this.retry()
+      : await this.mutate({
+          kind: "author",
+          command: { version: 1, command, intent: { kind: "create", objective } },
+        });
+    // Refreshing after the write may have moved selection to another work.
+    return created && this.creation?.command === command ? this.creation.work : null;
   }
   get canRelease() {
     return !this.pending && !this.selected && this.artifacts.size === 0 && this.queues.size === 0;
@@ -677,6 +691,7 @@ export class WorkSession {
     }
     if (reply.kind === "authoring_applied") {
       if (call.kind === "author" && call.command.intent.kind === "create") {
+        this.creation = reply.receipt;
         this.selected = reply.receipt.work;
       }
       if (reply.receipt.deleted && this.selected === reply.receipt.work) this.back();

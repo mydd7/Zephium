@@ -37,6 +37,8 @@ export class WorkEnvironmentSession {
   /** The words in the ask bar. Kept across a relaunch, per profile and space. */
   private readonly words: WorkComposer;
   objectiveSubmission = $state.raw<{
+    environment: string;
+    skill: string | null;
     objective: string;
     command: string;
     attached: boolean;
@@ -125,6 +127,7 @@ export class WorkEnvironmentSession {
         !this.pending &&
         !this.viewDraft &&
         !this.writing &&
+        !this.objectiveSubmission &&
         !this.objectiveToAttach)
     );
   }

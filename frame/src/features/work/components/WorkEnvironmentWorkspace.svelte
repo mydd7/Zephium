@@ -2,7 +2,11 @@
   import { untrack, onMount, setContext } from "svelte";
   import { provideLeadLook } from "$shared/ui/presence/shapes";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
-  import { WorkEnvironmentContext, type WorkEnvironmentSession } from "$domain/work-environment";
+  import {
+    WorkEnvironmentContext,
+    type ComposerSubmission,
+    type WorkEnvironmentSession,
+  } from "$domain/work-environment";
   import { commandId, workSession, type WorkSession } from "$domain/work";
   import { taskSession } from "$domain/resources";
   import { noteSession } from "$domain/notes";
@@ -2197,93 +2201,129 @@
   /** One field, one meaning: the first message starts the work, the rest continue it. */
   let blockSaveFailed = $state(false);
   async function send() {
-    const text = session.composer.trim();
-    if (!text || busy) return;
-    blockSaveFailed = !(await owned.flushAll());
-    if (blockSaveFailed) return;
-    const current = objectiveSession;
-    if (runningObjective && current) {
+    const owner = session;
+    const draft = owner.composer;
+    const text = draft.trim();
+    if (!text || busy || owner.objectiveSubmission) return;
+    const here = owner.captureWork();
+    const current = runningObjective ? objectiveSession : null;
+    const objective = current?.selected;
+    const steering = activeExecution;
+    const includeTabs = openTabs;
+    const canSend = () =>
+      owner === session &&
+      here() &&
+      aiEnabled &&
+      !busy &&
+      !owner.objectiveSubmission &&
+      includeTabs === openTabs &&
+      draft === owner.composer &&
+      current === (runningObjective ? objectiveSession : null) &&
+      current?.selected === objective &&
+      (!current || activeExecution === steering);
+
+    const saved = await owned.flushAll();
+    if (!canSend()) return;
+    blockSaveFailed = !saved;
+    if (!saved) return;
+    const submitted = await owner.prepareComposer();
+    if (!submitted || submitted.text !== draft || !canSend()) return;
+    if (current) {
       const context = contextSel;
-      const submitted = await session.prepareComposer();
-      if (!submitted || submitted.text.trim() !== text) return;
       openTabs = false;
       // Only native admission permits clearing these durable words.
       if (activeExecution) {
         if (!(await current.steer(text))) return;
       } else if (!(await current.continueWith(text, context))) return;
-      await session.clearComposer(submitted);
+      await owner.clearComposer(submitted);
       return;
     }
-    await createObjective();
+    await createObjective(submitted);
   }
   /** The workflow a start tile put in the ask bar, loaded first by the run it sends. */
   let startSkill = $state<string | null>(null);
-  async function createObjective() {
-    if (!session.composer.trim() || objectivePending || busy) return;
-    const current = workSession(session.profile);
-    if (!current) return;
-    const composer = session.objectiveSubmission?.composer ?? (await session.prepareComposer());
-    if (!composer || !composer.text.trim()) return;
-    const submission = session.objectiveSubmission ?? {
+  function resumeRequest() {
+    const held = session.objectiveSubmission;
+    if (!held || busy || session.pending || !aiEnabled) return;
+    if (held.environment !== snapshot?.id) {
+      void session.open(held.environment);
+      return;
+    }
+    void createObjective(held.composer);
+  }
+  async function createObjective(composer: ComposerSubmission) {
+    const owner = session;
+    const environment = owner.snapshot?.id;
+    if (!environment || busy || !aiEnabled) return;
+    const current = workSession(owner.profile);
+    if (!current || (current.pending && !owner.objectiveSubmission)) return;
+    const here = owner.captureWork();
+    const submission = owner.objectiveSubmission ?? {
+      environment,
+      skill: startSkill,
       objective: composer.text.trim(),
       composer,
       command: commandId(),
       attached: false,
       context: contextSel,
     };
-    session.objectiveSubmission = submission;
+    if (environment !== submission.environment) return;
+    owner.objectiveSubmission = submission;
+    const active = () =>
+      owner === session &&
+      here() &&
+      !owner.loading &&
+      aiEnabled &&
+      owner.objectiveSubmission === submission;
     objectivePending = true;
     objectiveSession = current;
     try {
       await current.start();
-      if (!session.objectiveToAttach) {
-        const pending = current.pending;
-        const created = pending
-          ? pending.kind === "author" &&
-            pending.command.intent.kind === "create" &&
-            pending.command.command === submission.command &&
-            pending.command.intent.objective === submission.objective &&
-            (await current.retry())
-          : await current.create(submission.objective, submission.command);
+      if (!active()) return;
+      if (!owner.objectiveToAttach) {
+        const created = await current.create(submission.objective, submission.command);
+        if (owner.objectiveSubmission !== submission) return;
         if (!created) {
-          if (!current.pending) session.objectiveSubmission = null;
+          if (!current.pending) owner.objectiveSubmission = null;
           return;
         }
-        session.objectiveToAttach = current.selected;
+        owner.objectiveToAttach = created;
+        if (!active() || current.selected !== created) return;
       }
-      const objectiveId = session.objectiveToAttach;
+      const objectiveId = owner.objectiveToAttach;
       if (!objectiveId) return;
       if (!submission.attached) {
-        const attached = session.snapshot?.elements.some(
+        const attached = owner.snapshot?.elements.some(
           (element) =>
             element.reference.kind === "objective" && element.reference.objective === objectiveId,
         );
         // A quiet save of the arrangement may be in flight: it lands first.
-        if (!attached && !(await session.flushView())) return;
+        if (!attached && (!(await owner.flushView()) || !active())) return;
         if (
           !attached &&
-          !(await session.edit({
+          !(await owner.edit({
             kind: "add",
             reference: { kind: "objective", objective: objectiveId },
             area: null,
           }))
         )
           return;
+        if (!active()) return;
         submission.attached = true;
       }
       if (submission.context && !submission.related) {
-        const goal = session.snapshot?.elements.find(
+        const goal = owner.snapshot?.elements.find(
           (element) =>
             element.reference.kind === "objective" && element.reference.objective === objectiveId,
         );
         for (const item of submission.context.items) {
           if (!goal || item.element === goal.id) continue;
-          const known = (session.snapshot?.relations ?? []).some(
+          const known = (owner.snapshot?.relations ?? []).some(
             (relation) => relation.from === goal.id && relation.to === item.element,
           );
           if (known) continue;
           if (
-            !(await session.edit({
+            !(await owner.edit({
               kind: "relate",
               from: goal.id,
               to: item.element,
@@ -2291,19 +2331,20 @@
             }))
           )
             return;
+          if (!active()) return;
         }
         submission.related = true;
       }
-      if (!(await current.open(objectiveId))) return;
+      if (!(await current.open(objectiveId)) || !active()) return;
       const basis = current.projection?.work;
       if (current.selected !== objectiveId || basis?.id !== objectiveId) return;
-      await session.clearComposer(submission.composer);
-      session.objectiveToAttach = null;
-      session.objectiveSubmission = null;
+      await owner.clearComposer(submission.composer);
+      if (!active() || current.selected !== objectiveId) return;
+      owner.objectiveToAttach = null;
+      owner.objectiveSubmission = null;
       openTabs = false;
-      const skill = startSkill;
       startSkill = null;
-      await current.run(submission.context, { skill });
+      await current.run(submission.context, { skill: submission.skill });
     } finally {
       objectivePending = false;
     }
@@ -2604,6 +2645,18 @@
         onopenstep={openStep}
       />{/snippet}</LazyView
   >
+{/snippet}
+{#snippet heldRequest()}
+  {#if session.objectiveSubmission}
+    <div class="held-request" role="status">
+      <span>{m.work_request_paused()}</span>
+      <Button size="compact" disabled={busy || !!session.pending} onclick={resumeRequest}>
+        {session.objectiveSubmission.environment === snapshot?.id
+          ? m.work_continue_sending()
+          : m.work_return_to_request()}
+      </Button>
+    </div>
+  {/if}
 {/snippet}
 {#snippet composerContext()}
   {#if openTabs}<OpenTabsChip
@@ -3089,6 +3142,7 @@
         bind:ref={composerElement}
         bind:surface={composerSurface}
         bind:value={session.composer}
+        above={session.objectiveSubmission && !objectivePending ? heldRequest : undefined}
         placeholder={lineRunning
           ? m.work_composer_steer()
           : runningObjective
@@ -3266,6 +3320,18 @@
   .welcome p {
     margin: 0;
     color: var(--color-muted);
+  }
+
+  .held-request {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-panel);
+    background: var(--color-chrome);
+    font-size: var(--text-label);
   }
 
   .status {

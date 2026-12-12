@@ -262,7 +262,7 @@ test("prompt submission keeps work on canvas and clarification choices above the
         objective: text,
       },
     };
-    return true;
+    return "objective";
   });
   const planning = vi.spyOn(objective.operations, "begin").mockImplementation(async (input) => ({
     id: "operation",

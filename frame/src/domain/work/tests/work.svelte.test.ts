@@ -81,6 +81,49 @@ beforeEach(() => {
   native.close = null;
 });
 
+test("create returns its own receipt even if selection changes while refreshing the list", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind === "author")
+      return response({
+        kind: "authoring_applied",
+        receipt: { command: call.command.command, work, applied_revision: "1", deleted: false },
+      });
+    if (session.selected === work) session.back();
+    return reads(call);
+  });
+  await session.start();
+  expect(await session.create("One request")).toBe(work);
+  expect(session.selected).toBeNull();
+  session.dispose();
+});
+
+test("only the original command and objective may resume an unconfirmed create", async () => {
+  const { WorkSession } = await import("../work.svelte");
+  const session = new WorkSession(profile);
+  const sent: WorkCallV1[] = [];
+  native.call.mockImplementation((_profile: string, call: WorkCallV1) => {
+    if (call.kind !== "author") return reads(call);
+    sent.push(structuredClone(call));
+    return sent.length === 1
+      ? response({ kind: "error", error: "outcome_unknown" })
+      : response({
+          kind: "authoring_applied",
+          receipt: { command: call.command.command, work, applied_revision: "1", deleted: false },
+        });
+  });
+  const command = "00000000000000000000000003";
+  expect(await session.create("First", command)).toBeNull();
+  expect(await session.create("Other", command)).toBeNull();
+  expect(await session.create("First", "00000000000000000000000004")).toBeNull();
+  expect(sent).toHaveLength(1);
+  expect(await session.create("First", command)).toBe(work);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(session.pending).toBeNull();
+  session.dispose();
+});
+
 test("an edit refused as a conflict stays a conflict across a reopen", async () => {
   const { WorkSession } = await import("../work.svelte");
   let revision = "1";
