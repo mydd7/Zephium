@@ -31,10 +31,13 @@ fn language_of(tag: &str) -> &str {
 }
 
 fn region_of(tag: &str) -> Option<&str> {
-    tag.split('-').skip(1).find(|part| {
-        (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-            || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
-    })
+    tag.split('-')
+        .skip(1)
+        .take_while(|part| part.len() != 1)
+        .find(|part| {
+            (part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// The entry of `supported` (recognizer locales, `_` or `-` separated) that
@@ -142,6 +145,19 @@ mod tests {
         assert_eq!(
             pick_locale(&supported(), "zh-Hant-TW", None).as_deref(),
             Some("zh_TW")
+        );
+    }
+
+    #[test]
+    fn an_extension_singleton_ends_the_region() {
+        let locales = ["en_CA", "en_US"].map(str::to_owned);
+        assert_eq!(
+            pick_locale(&locales, "en-u-ca-gregory", None).as_deref(),
+            Some("en_US")
+        );
+        assert_eq!(
+            pick_locale(&locales, "en-CA", None).as_deref(),
+            Some("en_CA")
         );
     }
 
