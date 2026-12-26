@@ -214,6 +214,7 @@ const THREE: ProfilesView = {
 };
 
 afterEach(() => {
+  native.profiles = null;
   uiCommands.dispose();
   sidebar.setMode("default");
   favicons.dispose();
@@ -258,9 +259,9 @@ test.each(["space.edit", "space.new"])(
       .toBe("true");
     if (command === "space.new")
       spaced("made", false, [...SPACES, spaceFixture("made", "Space 5")]);
-    await expect
-      .poll(() => column.querySelector<HTMLInputElement>(".editor-name")?.value)
-      .toBe(command === "space.new" ? "Space 5" : "Personal");
+    const name = screen.getByRole("textbox", { name: "Name", exact: true });
+    await expect.element(name).toHaveValue(command === "space.new" ? "Space 5" : "Personal");
+    expect(column.querySelector(".editor-name")).toBe(name.element());
     await expect
       .poll(() => native.peek.mock.calls.some(([raised, shown]) => raised && shown))
       .toBe(true);
@@ -304,7 +305,19 @@ const columnLooks: readonly ColumnLook[] = [
     name: "editor",
     prepare: async (screen) => {
       await screen.getByRole("button", { name: "Spaces — Personal" }).click();
-      await screen.getByRole("button", { name: "Edit Studio" }).click();
+      // The edit button takes the place of the previews on hover.
+      await userEvent.hover(screen.getByRole("menuitemradio", { name: "Studio" }));
+      const edit = screen.getByRole("button", { name: "Edit Studio" });
+      await expect.element(edit).toBeVisible();
+      await expect
+        .poll(() => {
+          const button = edit.element();
+          const { left, top, width, height } = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        })
+        .toBe(true);
+      await edit.click();
+      await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("Studio");
     },
   },
   {
@@ -425,11 +438,12 @@ for (const theme of ["light", "dark"] as const) {
     row.dispatchEvent(new PointerEvent("pointercancel", at(from.left + 60, from.top + 100)));
   });
 
-  test(`the profile menu, ${theme}`, async () => {
-    for (const [count, roster] of [
-      [1, ONE],
-      [3, THREE],
-    ] as const) {
+  // Keep the full round trip through the rail together for each roster.
+  for (const [count, roster] of [
+    [1, ONE],
+    [3, THREE],
+  ] as const) {
+    test(`the profile menu, ${theme}, roster of ${count}`, async () => {
       native.profiles = roster;
       const screen = await stage(theme);
       emitNativeEvent("profilesChanged", roster);
@@ -454,11 +468,6 @@ for (const theme of ["light", "dark"] as const) {
       await crop(`${theme}-profile-after-rail-${count}`);
       away();
       await screen.unmount();
-      sidebar.setMode("default");
-      favicons.dispose();
-      surface.dispose();
-      tabs.dispose();
-      preferences.dispose();
-    }
-  });
+    });
+  }
 }
