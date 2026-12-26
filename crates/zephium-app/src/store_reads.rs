@@ -1352,6 +1352,13 @@ mod tests {
         let (store, profile) = shortcut_store();
         let query = "one two three four five six seven eight";
         let matched = "https://sub.docs.google.com/report";
+        let mut nodes = Vec::new();
+        let mut save = |url: &str, title: &str| {
+            nodes.push(zephium_core::bookmarks::ImportNode::Link {
+                title: title.into(),
+                url: url.into(),
+            });
+        };
         for (url, title) in [
             (matched, query),
             (
@@ -1360,22 +1367,30 @@ mod tests {
             ),
         ] {
             store.record_visit(profile, url.into(), title.into());
-            assert!(matches!(
-                store.bookmarks(
-                    profile,
-                    BookmarkRequest::AddLink {
-                        parent: None,
-                        title: title.into(),
-                        url: url.into(),
-                        if_absent: false,
-                    }
-                ),
-                BookmarkReply::Added(_)
-            ));
+            save(url, title);
         }
-        for n in 0..HISTORY_READ_LIMIT {
-            store.record_visit(profile, format!("https://other.example/{n}"), query.into());
+        // The domain in the path passes a text prefilter. None of these
+        // newer rows should spend a place in either result set.
+        for n in 0..zephium_core::bookmarks::MAX_SEARCH_RESULTS {
+            let url = format!("https://other.example/docs.google.com/{n}");
+            save(&url, query);
+            if n < HISTORY_READ_LIMIT {
+                store.record_visit(profile, url, query.into());
+            }
         }
+        assert_eq!(
+            store.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "Test".into(),
+                    nodes,
+                }
+            ),
+            BookmarkReply::Imported {
+                added: zephium_core::bookmarks::MAX_SEARCH_RESULTS + 2,
+                partial: false,
+            }
+        );
         assert!(store.flush());
         let sources = Sources {
             history: true,
@@ -1401,13 +1416,16 @@ mod tests {
         assert!(store.record_search(profile, "cat videos".into(), expected.into()));
         // More popular submissions on other sites must not spend the three
         // available prefix matches.
-        for n in 0..3 {
+        for (n, url) in [
+            "https://other.example/youtube.com/",
+            "https://notyoutube.com/",
+            "https://youtube.com.example/",
+        ]
+        .iter()
+        .enumerate()
+        {
             for _ in 0..2 {
-                assert!(store.record_search(
-                    profile,
-                    format!("cat {n}"),
-                    format!("https://other.example/{n}"),
-                ));
+                assert!(store.record_search(profile, format!("cat {n}"), (*url).into()));
             }
         }
         assert!(store.flush());

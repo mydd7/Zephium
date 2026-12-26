@@ -346,7 +346,27 @@ pub(super) fn configure(conn: &Connection) -> rusqlite::Result<()> {
 /// the last commits, never corrupt the file. The meta database, which holds
 /// the session, keeps FULL.
 pub(super) fn configure_profile(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+
     configure(conn)?;
+    // A site match must run before SQL spends a result slot. Use the same
+    // parsed-host rule as the launcher and keep it out of schema-owned code.
+    conn.create_scalar_function(
+        "zephium_on_site",
+        2,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            let (Ok(address), Ok(domain)) = (ctx.get_raw(0).as_str(), ctx.get_raw(1).as_str())
+            else {
+                return Ok(false);
+            };
+            Ok(address.len() <= super::MAX_URL_BYTES
+                && !domain.is_empty()
+                && zephium_core::search::allowed_local_match(address, Some(domain)))
+        },
+    )?;
     conn.execute_batch("PRAGMA synchronous=NORMAL;")
 }
 
@@ -477,6 +497,29 @@ pub(super) fn extension_profile_artifacts(
 mod tests {
     use super::*;
     use rusqlite::config::DbConfig;
+
+    #[test]
+    fn shortcut_host_check_is_only_available_to_direct_profile_queries() {
+        let conn = Connection::open_in_memory().unwrap();
+        configure_profile(&conn).unwrap();
+        let matches = |address: &str| {
+            conn.query_row(
+                "SELECT zephium_on_site(?1, 'example.org')",
+                [address],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        assert!(matches("https://docs.example.org:8443/path"));
+        assert!(!matches("https://example.org.other.test/"));
+        assert!(!matches("https://other.test/example.org"));
+        assert!(!matches("https://user@example.org/"));
+        assert!(!matches("invalid"));
+        conn.execute_batch(
+            "CREATE VIEW from_schema AS SELECT zephium_on_site('https://example.org/', 'example.org') AS matched;",
+        ).unwrap();
+        assert!(conn.prepare("SELECT matched FROM from_schema").is_err());
+    }
 
     #[test]
     fn bundled_sqlite_security_floor_preserves_storage_policy() {

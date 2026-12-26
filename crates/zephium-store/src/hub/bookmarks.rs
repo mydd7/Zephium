@@ -252,23 +252,16 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
             let mut rows = conn.prepare_cached(&format!(
                 "SELECT {NODE_COLUMNS} FROM bookmarks b
                  WHERE b.url IS NOT NULL{matches}
-                   AND (?{site_arg} IS NULL OR instr(lower(b.url), ?{site_arg}) > 0)
+                   AND (?{site_arg} IS NULL OR zephium_on_site(b.url, ?{site_arg}))
                  ORDER BY b.added_at DESC, b.id DESC LIMIT {limit}"
             ))?;
             let args = patterns
                 .iter()
                 .map(|word| Some(word.as_str()))
                 .chain([site.as_deref()]);
-            let mut nodes = rows
+            let nodes = rows
                 .query_map(rusqlite::params_from_iter(args), node)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            if let Some(domain) = site.as_deref() {
-                nodes.retain(|node| {
-                    node.url.as_deref().is_some_and(|url| {
-                        zephium_core::search::allowed_local_match(url, Some(domain))
-                    })
-                });
-            }
+                .collect::<rusqlite::Result<_>>()?;
             Ok(Ok(BookmarkReply::Nodes(nodes)))
         }
         BookmarkRequest::All => {

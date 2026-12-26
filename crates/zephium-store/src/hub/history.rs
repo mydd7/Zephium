@@ -147,7 +147,7 @@ impl Hub {
             None => return Vec::new(),
         };
         // Add the URL constraint after tokenizing all eight user words.
-        // FTS narrows candidates before ranking. Check the actual host below.
+        // The index narrows candidates. The SQL predicate checks the actual host.
         if let Some(domain) = site {
             fts.push_str(" url : \"");
             fts.push_str(&domain.replace('"', "\"\""));
@@ -176,6 +176,7 @@ impl Hub {
                  WHERE history_fts MATCH ?1
                    AND length(CAST(h.url AS BLOB)) <= ?3
                    AND length(CAST(h.title AS BLOB)) <= ?4
+                   AND (?7 IS NULL OR zephium_on_site(h.url, ?7))
                  ORDER BY h.id DESC
                  LIMIT ?5
              )
@@ -205,7 +206,8 @@ impl Hub {
                 MAX_URL_BYTES as i64,
                 MAX_TITLE_BYTES as i64,
                 MAX_HISTORY_SEARCH_ROWS,
-                now
+                now,
+                site
             ],
             |r| {
                 Ok(HistoryHit {
@@ -217,7 +219,7 @@ impl Hub {
         )
         .map(|rows| {
             rows.filter_map(Result::ok)
-                .filter(|hit| zephium_core::search::allowed_local_match(&hit.url, site))
+                .filter(|hit| navigation::is_allowed_str(&hit.url))
                 .map(|mut hit| {
                     hit.title = sanitize_page_title(&hit.title);
                     hit
@@ -838,7 +840,7 @@ impl Hub {
         let Ok(mut statement) = conn.prepare_cached(
             "SELECT url, query, last_used FROM search_queries
              WHERE query_key >= ?1 AND query_key < ?2
-               AND (?3 IS NULL OR instr(lower(url), ?3) > 0)
+               AND (?3 IS NULL OR zephium_on_site(url, ?3))
              ORDER BY use_count DESC, last_used DESC
              LIMIT 3",
         ) else {
@@ -853,11 +855,7 @@ impl Hub {
                     last_visit: row.get(2)?,
                 })
             })
-            .map(|rows| {
-                rows.filter_map(Result::ok)
-                    .filter(|hit| zephium_core::search::allowed_local_match(&hit.url, site))
-                    .collect()
-            })
+            .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default()
     }
 }
