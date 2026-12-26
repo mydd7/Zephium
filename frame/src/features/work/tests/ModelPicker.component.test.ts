@@ -223,22 +223,26 @@ test("the rail holds every provider, each with its own state", async () => {
   const screen = await render(ModelPicker, { profile: PROFILE, onsettings: vi.fn() });
   await screen.getByRole("button", { name: /Model: Claude Opus 5\.5/u }).click();
 
-  const names = page
-    .getByRole("tab")
-    .all()
-    .map((tab) => tab.element().getAttribute("aria-label"));
-  expect(names).toEqual([
-    "Anthropic",
-    "OpenAI",
-    "OpenRouter",
-    "Google, needs a key",
-    "xAI, needs a key",
-    "Mistral, needs a key",
-    "DeepSeek, needs a key",
-    "Groq, needs a key",
-    "Cerebras, needs a key",
-    "Custom server, connect a server",
-  ]);
+  // The account mirror keeps its previous value until the next read settles.
+  const providerNames = () =>
+    page
+      .getByRole("tab")
+      .all()
+      .map((tab) => tab.element().getAttribute("aria-label"));
+  await expect
+    .poll(providerNames)
+    .toEqual([
+      "Anthropic",
+      "OpenAI",
+      "OpenRouter",
+      "Google, needs a key",
+      "xAI, needs a key",
+      "Mistral, needs a key",
+      "DeepSeek, needs a key",
+      "Groq, needs a key",
+      "Cerebras, needs a key",
+      "Custom server, connect a server",
+    ]);
 });
 
 test("a provider without a key leads to adding one", async () => {
