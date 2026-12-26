@@ -348,7 +348,6 @@ pub(super) fn configure(conn: &Connection) -> rusqlite::Result<()> {
 pub(super) fn configure_profile(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
 
-    configure(conn)?;
     // A site match must run before SQL spends a result slot. Use the same
     // parsed-host rule as the launcher and keep it out of schema-owned code.
     conn.create_scalar_function(
@@ -367,6 +366,7 @@ pub(super) fn configure_profile(conn: &Connection) -> rusqlite::Result<()> {
                 && zephium_core::search::allowed_local_match(address, Some(domain)))
         },
     )?;
+    configure(conn)?;
     conn.execute_batch("PRAGMA synchronous=NORMAL;")
 }
 
