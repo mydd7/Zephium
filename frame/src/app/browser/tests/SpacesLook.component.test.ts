@@ -438,36 +438,50 @@ for (const theme of ["light", "dark"] as const) {
     row.dispatchEvent(new PointerEvent("pointercancel", at(from.left + 60, from.top + 100)));
   });
 
-  // Keep the full round trip through the rail together for each roster.
+  // Budget one screenshot per test. The last view still exercises the entire round trip.
   for (const [count, roster] of [
     [1, ONE],
     [3, THREE],
   ] as const) {
-    test(`the profile menu, ${theme}, roster of ${count}`, async () => {
-      native.profiles = roster;
-      const screen = await stage(theme);
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-menu-${count}`);
-      away();
+    for (const view of ["menu", "rail", "after-rail"] as const) {
+      test(`the profile menu, ${theme}, roster of ${count}, ${view}`, async () => {
+        native.profiles = roster;
+        const screen = await stage(theme);
+        const open = async () => {
+          const tools = screen.getByRole("button", { name: /^Tools/ });
+          await tools.click();
+          await expect.element(tools).toHaveAttribute("aria-expanded", "true");
+          await settle();
+        };
+        try {
+          emitNativeEvent("profilesChanged", roster);
+          await open();
+          if (view !== "menu") {
+            away();
+            sidebar.setMode("compact");
+            await settle();
+            emitNativeEvent("profilesChanged", roster);
+            await open();
+          }
+          if (view === "after-rail") {
+            away();
+            sidebar.setMode("default");
+            await settle();
+            await open();
+          }
 
-      sidebar.setMode("compact");
-      await settle();
-      emitNativeEvent("profilesChanged", roster);
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-rail-${count}`);
-      away();
-
-      // Back from the rail, the stack opens whole again.
-      sidebar.setMode("default");
-      await settle();
-      await screen.getByRole("button", { name: /^Tools/ }).click();
-      await settle();
-      await crop(`${theme}-profile-after-rail-${count}`);
-      away();
-      await screen.unmount();
-    });
+          await expect
+            .element(screen.getByRole("menuitem", { name: /^Personal — / }))
+            .toBeVisible();
+          const other = screen.getByRole("menuitem", { name: "Switch to Work" });
+          if (count === 3) await expect.element(other).toBeVisible();
+          else expect(other.query()).toBeNull();
+          await crop(`${theme}-profile-${view}-${count}`);
+          away();
+        } finally {
+          await screen.unmount();
+        }
+      });
+    }
   }
 }
