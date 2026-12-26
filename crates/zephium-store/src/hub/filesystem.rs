@@ -500,25 +500,36 @@ mod tests {
 
     #[test]
     fn shortcut_host_check_is_only_available_to_direct_profile_queries() {
-        let conn = Connection::open_in_memory().unwrap();
-        configure_profile(&conn).unwrap();
-        let matches = |address: &str| {
-            conn.query_row(
-                "SELECT zephium_on_site(?1, 'example.org')",
-                [address],
-                |row| row.get::<_, bool>(0),
+        for trusted in [false, true] {
+            let conn = Connection::open_in_memory().unwrap();
+            configure_profile(&conn).unwrap();
+            // The default schema policy also rejects calls from views. On a
+            // second, empty in-memory database, exercise DIRECTONLY in isolation.
+            let trust = DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA;
+            if trusted {
+                conn.set_db_config(trust, true).unwrap();
+            }
+            assert_eq!(conn.db_config(trust).unwrap(), trusted);
+            let matches = |address: &str| {
+                conn.query_row(
+                    "SELECT zephium_on_site(?1, 'example.org')",
+                    [address],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+            };
+            assert!(matches("https://docs.example.org:8443/path"));
+            assert!(!matches("https://example.org.other.test/"));
+            assert!(!matches("https://other.test/example.org"));
+            assert!(!matches("https://user@example.org/"));
+            assert!(!matches("invalid"));
+            conn.execute_batch(
+                "CREATE VIEW from_schema AS
+                 SELECT zephium_on_site('https://example.org/', 'example.org') AS matched;",
             )
-            .unwrap()
-        };
-        assert!(matches("https://docs.example.org:8443/path"));
-        assert!(!matches("https://example.org.other.test/"));
-        assert!(!matches("https://other.test/example.org"));
-        assert!(!matches("https://user@example.org/"));
-        assert!(!matches("invalid"));
-        conn.execute_batch(
-            "CREATE VIEW from_schema AS SELECT zephium_on_site('https://example.org/', 'example.org') AS matched;",
-        ).unwrap();
-        assert!(conn.prepare("SELECT matched FROM from_schema").is_err());
+            .unwrap();
+            assert!(conn.prepare("SELECT matched FROM from_schema").is_err());
+        }
     }
 
     #[test]
