@@ -627,10 +627,7 @@ fn new_tab_limits_site_shortcuts_to_matching_tabs_saved_pages_and_visits() {
     .unwrap();
     for input in ["https://docs.google.com/open", "https://news.example/open"] {
         let id = shell.windows.focused().unwrap().active.unwrap();
-        shell.handle(Command::Navigate {
-            id,
-            input: input.into(),
-        });
+        navigate_and_commit(&mut shell, id, input);
         shell.handle(Command::Engine(EngineEvent::TitleChanged {
             id,
             title: "Book report".into(),
