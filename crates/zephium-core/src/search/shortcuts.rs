@@ -278,6 +278,14 @@ impl SearchShortcut {
     }
 }
 
+/// Text matching in the index can find a domain in a path or a lookalike
+/// address. Only a parsed, navigable destination can establish a site match.
+pub fn allowed_local_match(address: &str, site: Option<&str>) -> bool {
+    Url::parse(address).is_ok_and(|url| {
+        navigation::is_allowed(&url) && site.is_none_or(|domain| on_shortcut_site(&url, domain))
+    })
+}
+
 pub fn on_shortcut_site(url: &Url, domain: &str) -> bool {
     url.host_str().is_some_and(|host| {
         host == domain

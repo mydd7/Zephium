@@ -3,8 +3,8 @@
 use super::*;
 use crate::store_reads::{BookmarkHit, Sources};
 use zephium_core::search::{
-    capacity_group, interleave_bookmarks, kind_capacity, match_quality, on_shortcut_site,
-    result_section, scoped_query, SearchScope, MAX_RESULTS,
+    allowed_local_match, capacity_group, interleave_bookmarks, kind_capacity, match_quality,
+    on_shortcut_site, result_section, scoped_query, SearchScope, MAX_RESULTS,
 };
 
 const MAX_ASYNC_SEARCH_QUERY_BYTES: usize = 4 * 1024;
@@ -584,7 +584,7 @@ impl Shell {
                         profile.kind != zephium_core::profiles::ProfileKind::Incognito
                     }),
             };
-            if q.len() + site.map_or(0, |domain| domain.len() + 1) > MAX_ASYNC_SEARCH_QUERY_BYTES
+            if q.len() > MAX_ASYNC_SEARCH_QUERY_BYTES
                 || !matches!(scope, SearchScope::All | SearchScope::History)
                 || !(sources.history || sources.bookmarks)
             {
@@ -677,15 +677,7 @@ impl Shell {
         // values reach privileged launcher markup.
         let mut results = pending.base_results;
         let mut seen = pending.open_urls;
-        let allowed = |address: &str| {
-            url::Url::parse(address).is_ok_and(|url| {
-                navigation::is_allowed(&url)
-                    && pending
-                        .site
-                        .as_deref()
-                        .is_none_or(|domain| on_shortcut_site(&url, domain))
-            })
-        };
+        let allowed = |address: &str| allowed_local_match(address, pending.site.as_deref());
         let rank = |title: &str, url: &str| match_quality(&pending.lookup_query, title, url);
         // A saved page is claimed before the visits, so the same address
         // shown as both appears once, as the bookmark.

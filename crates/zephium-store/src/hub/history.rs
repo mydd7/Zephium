@@ -124,6 +124,16 @@ impl Hub {
         query: &str,
         limit: u32,
     ) -> Vec<HistoryHit> {
+        self.search_history_scoped(profile, query, None, limit)
+    }
+
+    pub(crate) fn search_history_scoped(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+        limit: u32,
+    ) -> Vec<HistoryHit> {
         if !self.registry.contains(&profile)
             || self.degraded_profiles.contains(&profile)
             || query.len() > MAX_HISTORY_QUERY_BYTES
@@ -131,9 +141,18 @@ impl Hub {
         {
             return Vec::new();
         }
-        let Some(fts) = fts_query(query) else {
-            return Vec::new();
+        let mut fts = match fts_query(query) {
+            Some(fts) => fts,
+            None if site.is_some() && query.trim().is_empty() => String::new(),
+            None => return Vec::new(),
         };
+        // Add the URL constraint after tokenizing all eight user words.
+        // FTS narrows candidates before ranking. Check the actual host below.
+        if let Some(domain) = site {
+            fts.push_str(" url : \"");
+            fts.push_str(&domain.replace('"', "\"\""));
+            fts.push('"');
+        }
         let limit = limit.min(MAX_HISTORY_RESULTS);
         if self.recovery_required.is_some() {
             return Vec::new();
@@ -198,7 +217,7 @@ impl Hub {
         )
         .map(|rows| {
             rows.filter_map(Result::ok)
-                .filter(|hit| navigation::is_allowed_str(&hit.url))
+                .filter(|hit| zephium_core::search::allowed_local_match(&hit.url, site))
                 .map(|mut hit| {
                     hit.title = sanitize_page_title(&hit.title);
                     hit
@@ -804,7 +823,12 @@ impl Hub {
         }
     }
 
-    pub(crate) fn search_queries(&mut self, profile: ProfileId, query: &str) -> Vec<HistoryHit> {
+    pub(crate) fn search_queries(
+        &mut self,
+        profile: ProfileId,
+        query: &str,
+        site: Option<&str>,
+    ) -> Vec<HistoryHit> {
         if !self.knows(profile) || query.is_empty() || query.len() > 512 {
             return Vec::new();
         }
@@ -814,6 +838,7 @@ impl Hub {
         let Ok(mut statement) = conn.prepare_cached(
             "SELECT url, query, last_used FROM search_queries
              WHERE query_key >= ?1 AND query_key < ?2
+               AND (?3 IS NULL OR instr(lower(url), ?3) > 0)
              ORDER BY use_count DESC, last_used DESC
              LIMIT 3",
         ) else {
@@ -821,14 +846,18 @@ impl Hub {
         };
         let query = query.to_lowercase();
         statement
-            .query_map(params![query, format!("{query}\u{10ffff}")], |row| {
+            .query_map(params![query, format!("{query}\u{10ffff}"), site], |row| {
                 Ok(HistoryHit {
                     url: row.get(0)?,
                     title: row.get(1)?,
                     last_visit: row.get(2)?,
                 })
             })
-            .map(|rows| rows.filter_map(Result::ok).collect())
+            .map(|rows| {
+                rows.filter_map(Result::ok)
+                    .filter(|hit| zephium_core::search::allowed_local_match(&hit.url, site))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
