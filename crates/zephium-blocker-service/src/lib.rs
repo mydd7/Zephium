@@ -3769,29 +3769,24 @@ mod tests {
         current.expires_unix = now_unix() + 86400;
         let (entered_tx, entered) = std::sync::mpsc::sync_channel(1);
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let held = Mutex::new(held);
-        // The system's compiler, which cannot be told to stop.
-        let cache = CompiledArtifactCacheConfig::new(root.path().join("compiled"))
-            .unwrap()
-            .compiling_elsewhere(Arc::new(move |_| {
-                let _ = entered_tx.send(());
-                let _ = held.lock().unwrap().recv();
-                false
-            }));
+        let list = StaticPolicyCatalog::new(vec![zephium_blocker::PolicySource::new(
+            zephium_blocker::SourceId::new("test").unwrap(),
+            zephium_blocker::SourceFormat::Standard,
+            Arc::from("||ads.example.invalid^"),
+        )])
+        .unwrap();
         let mut service = ManagedBlocker::with_release_seed(
             ReleaseCatalogSeed {
                 identity: current,
-                catalog: PolicyCatalog::authenticated(
-                    [1; 32],
-                    StaticPolicyCatalog::new(vec![zephium_blocker::PolicySource::new(
-                        zephium_blocker::SourceId::new("test").unwrap(),
-                        zephium_blocker::SourceFormat::Standard,
-                        Arc::from("||ads.example.invalid^"),
-                    )])
-                    .unwrap(),
-                ),
+                // The worker reads the list even when the cache is unavailable
+                // and the external compiler is skipped.
+                catalog: PolicyCatalog::deferred_reloadable([1; 32], move || {
+                    let _ = entered_tx.send(());
+                    let _ = held.recv();
+                    Ok(list.clone())
+                }),
             },
-            cache,
+            CompiledArtifactCacheConfig::new(root.path().join("compiled")).unwrap(),
         )
         .unwrap();
         let marker = root.path().join(COMPILE_MARKER);
@@ -3815,8 +3810,11 @@ mod tests {
         assert!(!marker.exists());
         drop(release);
         compiled.recv_timeout(CANDIDATE_COMPILED).unwrap();
-        // The worker drops the compiler as it ends, before `root` goes.
-        assert!(entered.recv_timeout(CANDIDATE_COMPILED).is_err());
+        // The worker drops the loader as it ends, before `root` goes.
+        assert_eq!(
+            entered.recv_timeout(CANDIDATE_COMPILED),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]

@@ -189,25 +189,29 @@ mod tests {
         assert!(!wanted("/Users/ana/site/node_modules/a/index.js"));
         assert!(!wanted("/Users/ana/.ssh/known"));
         assert!(!wanted("/Users/ana/Library/Mail/Plan.pdf"));
+        assert!(!wanted(r"C:\Users\ana\AppData\Local\Temp\Plan.pdf"));
         assert!(wanted(&format!("/Users/ana{CLOUD}Plan.pdf")));
     }
 
     #[test]
     fn what_lies_in_a_project_is_not_meant() {
-        let home = tempfile::Builder::new().prefix("ana").tempdir().unwrap();
+        // The system temp folder can itself be excluded, as in AppData on Windows.
+        let root = tempfile::Builder::new()
+            .prefix("ana")
+            .tempdir_in(".")
+            .unwrap();
+        let home = PathBuf::from(root.path().file_name().unwrap());
         let folder = |path: &str| {
-            let folder = home.path().join(path);
+            let folder = home.join(path);
             std::fs::create_dir_all(&folder).unwrap();
             folder
         };
         folder(".git");
         folder("Code/ferry/.git");
         std::fs::write(folder("Code/copies/boat").join("package.json"), "").unwrap();
-        let mut projects = Projects::new(Some(home.path().to_owned()));
+        let mut projects = Projects::new(Some(home.clone()));
         let mut has = |path: &str| {
-            let path = path
-                .split('/')
-                .fold(home.path().to_owned(), |at, p| at.join(p));
+            let path = path.split('/').fold(home.clone(), |at, p| at.join(p));
             projects.has(path.to_str().unwrap())
         };
         assert!(has("Code/ferry/examples/hello_world.rs"));

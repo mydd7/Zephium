@@ -87,7 +87,7 @@ fn the_next_press_is_the_key() -> anyhow::Result<()> {
         let _ = pretend(cx, vec![copied_has(TAKEN)], |_, _| {});
     });
     shots.begin_giving("trip")?;
-    let (launcher, cx) = (shots.launcher.clone(), held(true, false, true));
+    let launcher = shots.launcher.clone();
     assert!(shots.cx.update(|cx| launcher.read(cx).gives.is_some()));
     // Escape leaves everything as it is.
     shots.press("escape")?;
@@ -99,9 +99,19 @@ fn the_next_press_is_the_key() -> anyhow::Result<()> {
     shots.strike(held(true, true, false), "r")?;
     assert!(shots.cx.update(|cx| launcher.read(cx).gives.is_some()));
     assert_eq!(shots.table(), [copied_has(TAKEN)]);
-    shots.strike(cx, "s")?;
+    shots.strike(held(true, false, true), "s")?;
+    let free = if cfg!(windows) {
+        // Ctrl+Alt can type a character through AltGr. It leaves the choice open.
+        assert!(shots.cx.update(|cx| launcher.read(cx).gives.is_some()));
+        assert_eq!(shots.table(), [copied_has(TAKEN)]);
+        shots.strike(held(true, true, false), "f8")?;
+        "Ctrl+Shift+F8"
+    } else {
+        "Cmd+Alt+S"
+    };
     let given = shots.table();
     assert_eq!(given.len(), 2);
+    assert_eq!(given[1].keys, opens_with(free));
     assert!(given[1].of.starts_with("room:"), "{given:?}");
     // It is back at the row that has it now.
     let chosen = shots.cx.update(|cx| {
